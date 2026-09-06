@@ -33,7 +33,7 @@ assert.equal(parseStockEntryRpcQty('12'), 12);
 assert.throws(() => parseStockEntryRpcQty(null));
 assert.throws(() => parseStockEntryRpcQty('x'));
 assert.equal(stockEntryLineTotal(8, 10), 80);
-assert.equal(stockEntryLineTotal(-50, 10), -500);
+assert.equal(stockEntryLineTotal(-50, 10), 500);
 assert.equal(stockEntryLineTotal(2, 1000), 2000);
 
 assert.equal(classifyStockMovementReason('inbound_receive', 5), 'purchased');

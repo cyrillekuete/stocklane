@@ -46,11 +46,12 @@ export function parseStockEntryRpcQty(data: unknown): number {
   throw new Error('Unable to apply stock entry');
 }
 
+/** Absolute monetary value of a stock-entry line, including negative adjustment qty. */
 export function stockEntryLineTotal(qty: number, unitValue: number): number {
   const units = Math.trunc(qty);
   const value = Number(unitValue);
   if (!Number.isFinite(value)) return 0;
-  return value * units;
+  return Math.abs(value * units);
 }
 
 export function stockEntryHelpMessage(type: StockEntryType): string {
