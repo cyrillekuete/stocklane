@@ -26,6 +26,8 @@ import {
   type QuerySnapshot,
 } from '../lib/optimistic';
 import { inventoryKeys, REFERENCE_STALE_TIME } from '../lib/query-keys';
+import { createNotification } from '../services/notifications';
+import { notificationKeys } from './use-notifications';
 import {
   createCategory,
   createCustomer,
@@ -912,10 +914,25 @@ export function useCreateInboundShipmentsBatch() {
 }
 
 export function useApplyStockEntries() {
+  const queryClient = useQueryClient();
   return useCachedMutation({
     mutationFn: ({ type, lines }: { type: StockEntryType; lines: StockEntryLineInput[] }) =>
       applyStockEntries(type, lines),
     keys: [inventoryKeys.inbound(), inventoryKeys.stock(), inventoryKeys.warehouseStock()],
+    onSuccess: (result) => {
+      // Automatic notification for stock movement
+      const title = `Stock ${result.type} applied`;
+      const desc = `${result.totalQty} units across ${result.lines.length} line(s) · ${result.totalValue.toLocaleString()} value`;
+      void createNotification({
+        type: 'stock-movement',
+        title,
+        description: desc,
+        href: '/store-inventory/stock/current',
+        metadata: { type: result.type, totalQty: result.totalQty, lineCount: result.lines.length },
+      }).then(() => {
+        void queryClient.invalidateQueries({ queryKey: notificationKeys.list() });
+      });
+    },
   });
 }
 
@@ -1112,9 +1129,23 @@ export function useCreateOrder() {
       prependToList(queryClient, inventoryKeys.orders(), optimisticOrderRow(tempId, input));
       return { tempId };
     },
-    onSuccess: (id, _input, extras) => {
+    onSuccess: (id, input, extras) => {
       const tempId = (extras as { tempId?: string } | null)?.tempId;
       if (tempId) replaceListItemId(queryClient, inventoryKeys.orders(), tempId, id);
+
+      // Automatic notification for new order
+      const orderLabel = input.orderNumber?.trim() || id.slice(0, 8);
+      const title = `New order ${orderLabel}`;
+      const desc = `From ${input.customerName} · ${input.items?.length ?? 0} item(s)`;
+      void createNotification({
+        type: 'order',
+        title,
+        description: desc,
+        href: `/store-inventory/orders/${id}`,
+        metadata: { orderId: id, customerName: input.customerName, itemCount: input.items?.length },
+      }).then(() => {
+        void queryClient.invalidateQueries({ queryKey: notificationKeys.list() });
+      });
     },
   });
 }
@@ -1278,3 +1309,4 @@ export function useReplaceOptions() {
     },
   });
 }
+
