@@ -1,1 +1,1 @@
-$(cat /tmp/use-inventory.ts)
+PLACEHOLDER_WILL_REPLACE
