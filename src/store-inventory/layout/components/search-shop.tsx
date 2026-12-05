@@ -6,6 +6,7 @@ import {
   Package,
   Search,
   ShoppingCart,
+  Sparkles,
   Tag,
   User,
 } from 'lucide-react';
@@ -32,8 +33,9 @@ import { useWarehouses } from '@/store-inventory/hooks/use-warehouses';
 
 const RECENT_KEY = 'stocklane-recent-searches';
 const MAX_RECENT = 6;
+const MAX_SUGGESTIONS = 6;
 
-type SearchType = 'product' | 'customer' | 'order' | 'category' | 'warehouse' | 'recent';
+type SearchType = 'product' | 'customer' | 'order' | 'category' | 'warehouse' | 'recent' | 'suggestion';
 
 interface RecentItem {
   query: string;
@@ -117,6 +119,52 @@ export function SearchShop() {
     });
   };
 
+  // Autocomplete suggestions: unique terms that match the current query
+  const suggestions = useMemo(() => {
+    if (!query.trim() || query.trim().length < 1) return [];
+    const q = query.toLowerCase().trim();
+    const candidates = new Map<string, number>(); // term -> score
+
+    const add = (term: string | undefined | null) => {
+      if (!term) return;
+      const clean = term.trim();
+      if (clean.length < 2) return;
+      const lower = clean.toLowerCase();
+      if (!lower.includes(q) && !lower.startsWith(q)) return;
+      const score = lower.startsWith(q) ? 100 : lower.includes(q) ? 60 : 0;
+      if (score === 0) return;
+      const prev = candidates.get(clean) ?? 0;
+      if (score > prev) candidates.set(clean, score);
+    };
+
+    products.forEach((p) => {
+      add(p.productInfo.title);
+      add(p.productInfo.label);
+      add(p.barcode);
+    });
+    customers.forEach((c) => {
+      add(c.customerInfo.title);
+      add(c.customerInfo.label);
+    });
+    orders.forEach((o) => {
+      add(o.order);
+      add(o.customer);
+    });
+    categories.forEach((c) => {
+      add(c.productInfo.title);
+      add(c.productInfo.label);
+    });
+    warehouses.forEach((w) => {
+      add(w.name);
+      add(w.code);
+    });
+
+    return [...candidates.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, MAX_SUGGESTIONS)
+      .map(([term]) => term);
+  }, [query, products, customers, orders, categories, warehouses]);
+
   const filteredProducts = useMemo(() => {
     if (!query.trim()) return products.slice(0, 4);
     return products
@@ -190,6 +238,10 @@ export function SearchShop() {
 
   const handleSelect = (type: SearchType, id?: string, recentQuery?: string) => {
     if (type === 'recent' && recentQuery) {
+      setQuery(recentQuery);
+      return;
+    }
+    if (type === 'suggestion' && recentQuery) {
       setQuery(recentQuery);
       return;
     }
@@ -276,7 +328,22 @@ export function SearchShop() {
             </CommandGroup>
           )}
 
-          {query.trim() && !hasResults && (
+          {query.trim() && suggestions.length > 0 && (
+            <CommandGroup heading={t('Suggestions')}>
+              {suggestions.map((s) => (
+                <CommandItem
+                  key={s}
+                  value={`suggestion-${s}`}
+                  onSelect={() => handleSelect('suggestion', undefined, s)}
+                >
+                  <Sparkles className="mr-2 size-4 text-primary" />
+                  <span>{s}</span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          )}
+
+          {query.trim() && !hasResults && suggestions.length === 0 && (
             <CommandEmpty>{t('No results found.')}</CommandEmpty>
           )}
 
