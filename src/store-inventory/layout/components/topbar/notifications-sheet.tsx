@@ -1,6 +1,14 @@
-import { ReactNode, useMemo, useState, useEffect } from 'react';
+import { ReactNode, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { AlertTriangle, Package, Settings, ShoppingCart } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowDownUp,
+  Package,
+  Settings,
+  ShoppingCart,
+  UserPlus,
+} from 'lucide-react';
+import { formatDistanceToNow } from 'date-fns';
 import { useT } from '@/i18n/use-t';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -13,96 +21,118 @@ import {
   SheetTitle,
   SheetTrigger,
 } from '@/components/ui/sheet';
-import { useOrders, useProducts } from '@/store-inventory/hooks/use-inventory';
-import { formatDistanceToNow } from 'date-fns';
+import { useCustomers, useOrders, useProducts } from '@/store-inventory/hooks/use-inventory';
+import {
+  useMarkAllNotificationsRead,
+  useMarkNotificationRead,
+  useNotifications,
+  type AppNotification,
+} from '@/store-inventory/hooks/use-notifications';
 
-const READ_KEY = 'stocklane-notifications-read';
-
-interface Notification {
+interface UiNotification {
   id: string;
-  type: 'low-stock' | 'order';
+  type: string;
   title: string;
   description: string;
   time: string;
   href: string;
-  icon: 'alert' | 'package' | 'cart';
-}
-
-function loadReadIds(): Set<string> {
-  try {
-    const raw = localStorage.getItem(READ_KEY);
-    return new Set(raw ? JSON.parse(raw) : []);
-  } catch {
-    return new Set();
-  }
-}
-
-function saveReadIds(ids: Set<string>) {
-  localStorage.setItem(READ_KEY, JSON.stringify([...ids]));
+  icon: 'alert' | 'package' | 'cart' | 'movement' | 'customer';
+  read: boolean;
 }
 
 export function NotificationsSheet({ trigger }: { trigger: ReactNode }) {
   const t = useT();
   const navigate = useNavigate();
-  const { data: products = [] } = useProducts();
-  const { data: orders = [] } = useOrders();
-  const [readIds, setReadIds] = useState<Set<string>>(() => loadReadIds());
   const [open, setOpen] = useState(false);
 
-  useEffect(() => {
-    saveReadIds(readIds);
-  }, [readIds]);
+  const { data: tableNotifications = [], isLoading } = useNotifications();
+  const markRead = useMarkNotificationRead();
+  const markAll = useMarkAllNotificationsRead();
 
-  const notifications = useMemo<Notification[]>(() => {
-    const items: Notification[] = [];
+  const { data: products = [] } = useProducts();
+  const { data: orders = [] } = useOrders();
+  const { data: customers = [] } = useCustomers();
 
-    // Low stock alerts
+  // Derived fallback / enrichment sources
+  const derived = useMemo<UiNotification[]>(() => {
+    const items: UiNotification[] = [];
+
     products
       .filter((p) => p.needsAction && !p.deletedAt)
-      .slice(0, 6)
+      .slice(0, 5)
       .forEach((p) => {
         items.push({
-          id: `low-stock-${p.id}`,
+          id: `derived-low-stock-${p.id}`,
           type: 'low-stock',
           title: p.productInfo.title,
           description: t('Low stock — needs attention'),
           time: 'Now',
           href: `/store-inventory/product-details?id=${p.id}`,
           icon: 'alert',
+          read: false,
         });
       });
 
-    // Recent orders (most recent first if we have created dates; otherwise take first few)
-    const recentOrders = [...orders].slice(0, 5);
-    recentOrders.forEach((o) => {
+    orders.slice(0, 4).forEach((o) => {
       items.push({
-        id: `order-${o.id}`,
+        id: `derived-order-${o.id}`,
         type: 'order',
         title: o.order,
         description: `${t('New order')} · ${o.customer}`,
         time: o.date || 'Recently',
         href: `/store-inventory/order-details?id=${o.id}`,
         icon: 'cart',
+        read: false,
+      });
+    });
+
+    // Recent customer activity (newest first by created if available)
+    customers.slice(0, 3).forEach((c) => {
+      items.push({
+        id: `derived-customer-${c.id}`,
+        type: 'customer',
+        title: c.customerInfo.title,
+        description: t('Customer activity'),
+        time: 'Recently',
+        href: `/store-inventory/customer-list-details?id=${c.id}`,
+        icon: 'customer',
+        read: false,
       });
     });
 
     return items;
-  }, [products, orders, t]);
+  }, [products, orders, customers, t]);
 
-  const unreadCount = notifications.filter((n) => !readIds.has(n.id)).length;
+  const notifications = useMemo<UiNotification[]>(() => {
+    if (tableNotifications.length > 0) {
+      return tableNotifications.map((n: AppNotification) => ({
+        id: n.id,
+        type: n.type,
+        title: n.title,
+        description: n.description ?? '',
+        time: formatDistanceToNow(new Date(n.created_at), { addSuffix: true }),
+        href: n.href ?? '#',
+        icon: (n.icon as UiNotification['icon']) || 'package',
+        read: n.read,
+      }));
+    }
+    return derived;
+  }, [tableNotifications, derived]);
 
-  const markAsRead = (id: string) => {
-    setReadIds((prev) => new Set(prev).add(id));
-  };
+  const unreadCount = notifications.filter((n) => !n.read).length;
 
-  const markAllAsRead = () => {
-    setReadIds(new Set(notifications.map((n) => n.id)));
-  };
-
-  const handleClick = (n: Notification) => {
-    markAsRead(n.id);
+  const handleClick = (n: UiNotification) => {
+    if (!n.read && tableNotifications.length > 0) {
+      markRead.mutate(n.id);
+    }
     setOpen(false);
-    navigate(n.href);
+    if (n.href && n.href !== '#') navigate(n.href);
+  };
+
+  const handleMarkAll = () => {
+    if (tableNotifications.length > 0) {
+      markAll.mutate();
+    }
   };
 
   const enhancedTrigger = (
@@ -115,6 +145,14 @@ export function NotificationsSheet({ trigger }: { trigger: ReactNode }) {
       )}
     </div>
   );
+
+  const iconFor = (icon: UiNotification['icon']) => {
+    if (icon === 'alert') return <AlertTriangle className="size-4" />;
+    if (icon === 'cart') return <ShoppingCart className="size-4" />;
+    if (icon === 'movement') return <ArrowDownUp className="size-4" />;
+    if (icon === 'customer') return <UserPlus className="size-4" />;
+    return <Package className="size-4" />;
+  };
 
   return (
     <Sheet open={open} onOpenChange={setOpen}>
@@ -137,56 +175,52 @@ export function NotificationsSheet({ trigger }: { trigger: ReactNode }) {
         </SheetHeader>
 
         <SheetBody className="scrollable-y-auto grow p-0">
-          {notifications.length === 0 ? (
+          {isLoading && tableNotifications.length === 0 ? (
+            <div className="py-12 text-center text-sm text-muted-foreground">{t('Loading...')}</div>
+          ) : notifications.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-16 text-center text-muted-foreground">
               <Package className="size-10 mb-3 opacity-40" />
               <p className="text-sm">{t('No notifications')}</p>
             </div>
           ) : (
             <div className="divide-y divide-border">
-              {notifications.map((item) => {
-                const isRead = readIds.has(item.id);
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleClick(item)}
+              {notifications.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleClick(item)}
+                  className={cn(
+                    'w-full flex items-start gap-3 px-5 py-4 text-start hover:bg-muted/40 transition-colors',
+                    !item.read && 'bg-primary/5',
+                  )}
+                >
+                  <div
                     className={cn(
-                      'w-full flex items-start gap-3 px-5 py-4 text-start hover:bg-muted/40 transition-colors',
-                      !isRead && 'bg-primary/5',
+                      'mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-full',
+                      item.icon === 'alert'
+                        ? 'bg-destructive/10 text-destructive'
+                        : 'bg-primary/10 text-primary',
                     )}
                   >
-                    <div
-                      className={cn(
-                        'mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-full',
-                        item.icon === 'alert'
-                          ? 'bg-destructive/10 text-destructive'
-                          : 'bg-primary/10 text-primary',
-                      )}
-                    >
-                      {item.icon === 'alert' ? (
-                        <AlertTriangle className="size-4" />
-                      ) : item.icon === 'cart' ? (
-                        <ShoppingCart className="size-4" />
-                      ) : (
-                        <Package className="size-4" />
-                      )}
-                    </div>
-                    <div className="flex flex-col gap-0.5 min-w-0">
-                      <div className="text-sm flex items-center gap-2">
-                        <span className={cn('font-semibold text-foreground truncate', !isRead && 'font-bold')}>
-                          {item.title}
-                        </span>
-                        {!isRead && (
-                          <span className="size-2 rounded-full bg-primary shrink-0" />
+                    {iconFor(item.icon)}
+                  </div>
+                  <div className="flex flex-col gap-0.5 min-w-0">
+                    <div className="text-sm flex items-center gap-2">
+                      <span
+                        className={cn(
+                          'font-semibold text-foreground truncate',
+                          !item.read && 'font-bold',
                         )}
-                      </div>
-                      <span className="text-sm text-muted-foreground">{item.description}</span>
-                      <span className="text-xs text-muted-foreground">{item.time}</span>
+                      >
+                        {item.title}
+                      </span>
+                      {!item.read && <span className="size-2 rounded-full bg-primary shrink-0" />}
                     </div>
-                  </button>
-                );
-              })}
+                    <span className="text-sm text-muted-foreground">{item.description}</span>
+                    <span className="text-xs text-muted-foreground">{item.time}</span>
+                  </div>
+                </button>
+              ))}
             </div>
           )}
         </SheetBody>
@@ -197,8 +231,8 @@ export function NotificationsSheet({ trigger }: { trigger: ReactNode }) {
           </Button>
           <Button
             variant="outline"
-            onClick={markAllAsRead}
-            disabled={unreadCount === 0}
+            onClick={handleMarkAll}
+            disabled={unreadCount === 0 || tableNotifications.length === 0}
           >
             {t('Mark all as read')}
           </Button>
