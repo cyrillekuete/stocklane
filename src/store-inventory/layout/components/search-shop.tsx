@@ -1,6 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Package, Search, ShoppingCart, User } from 'lucide-react';
+import {
+  Building2,
+  Clock,
+  Package,
+  Search,
+  ShoppingCart,
+  Tag,
+  User,
+} from 'lucide-react';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { Button } from '@/components/ui/button';
 import {
@@ -14,7 +22,62 @@ import {
 import { Input } from '@/components/ui/input';
 import { Kbd } from '@/components/ui/kbd';
 import { useT } from '@/i18n/use-t';
-import { useCustomers, useOrders, useProducts } from '@/store-inventory/hooks/use-inventory';
+import {
+  useCategories,
+  useCustomers,
+  useOrders,
+  useProducts,
+} from '@/store-inventory/hooks/use-inventory';
+import { useWarehouses } from '@/store-inventory/hooks/use-warehouses';
+
+const RECENT_KEY = 'stocklane-recent-searches';
+const MAX_RECENT = 6;
+
+type SearchType = 'product' | 'customer' | 'order' | 'category' | 'warehouse' | 'recent';
+
+interface RecentItem {
+  query: string;
+  ts: number;
+}
+
+function loadRecents(): RecentItem[] {
+  try {
+    const raw = localStorage.getItem(RECENT_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecents(items: RecentItem[]) {
+  localStorage.setItem(RECENT_KEY, JSON.stringify(items.slice(0, MAX_RECENT)));
+}
+
+/** Simple relevance scoring: exact > startsWith > token match > includes */
+function scoreMatch(text: string, query: string): number {
+  if (!query.trim()) return 0;
+  const t = text.toLowerCase();
+  const q = query.toLowerCase().trim();
+  if (t === q) return 100;
+  if (t.startsWith(q)) return 80;
+  if (t.includes(q)) return 60;
+
+  const tokens = q.split(/\s+/).filter(Boolean);
+  if (tokens.length > 1 && tokens.every((tok) => t.includes(tok))) return 50;
+
+  // Character subsequence (basic fuzzy)
+  let qi = 0;
+  for (let i = 0; i < t.length && qi < q.length; i++) {
+    if (t[i] === q[qi]) qi++;
+  }
+  if (qi === q.length) return 30;
+
+  return 0;
+}
+
+function bestScore(fields: (string | undefined | null)[], query: string): number {
+  return Math.max(0, ...fields.map((f) => scoreMatch(f ?? '', query)));
+}
 
 export function SearchShop() {
   const isMobile = useIsMobile();
@@ -22,10 +85,13 @@ export function SearchShop() {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [recents, setRecents] = useState<RecentItem[]>(() => loadRecents());
 
   const { data: products = [] } = useProducts();
   const { data: customers = [] } = useCustomers();
   const { data: orders = [] } = useOrders();
+  const { data: categories = [] } = useCategories();
+  const { data: warehouses = [] } = useWarehouses();
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -34,61 +100,115 @@ export function SearchShop() {
         setOpen((prev) => !prev);
       }
     };
-
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  useEffect(() => {
+    saveRecents(recents);
+  }, [recents]);
+
+  const addRecent = (q: string) => {
+    const trimmed = q.trim();
+    if (!trimmed) return;
+    setRecents((prev) => {
+      const filtered = prev.filter((r) => r.query.toLowerCase() !== trimmed.toLowerCase());
+      return [{ query: trimmed, ts: Date.now() }, ...filtered].slice(0, MAX_RECENT);
+    });
+  };
+
   const filteredProducts = useMemo(() => {
-    if (!query.trim()) return products.slice(0, 5);
-    const q = query.toLowerCase();
+    if (!query.trim()) return products.slice(0, 4);
     return products
-      .filter(
-        (p) =>
-          p.productInfo.title.toLowerCase().includes(q) ||
-          p.productInfo.label.toLowerCase().includes(q) ||
-          (p.barcode ?? '').toLowerCase().includes(q) ||
-          p.category.toLowerCase().includes(q),
-      )
-      .slice(0, 8);
+      .map((p) => ({
+        item: p,
+        score: bestScore(
+          [p.productInfo.title, p.productInfo.label, p.barcode, p.category, p.description],
+          query,
+        ),
+      }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 8)
+      .map((x) => x.item);
   }, [products, query]);
 
   const filteredCustomers = useMemo(() => {
-    if (!query.trim()) return customers.slice(0, 5);
-    const q = query.toLowerCase();
+    if (!query.trim()) return customers.slice(0, 4);
     return customers
-      .filter(
-        (c) =>
-          c.customerInfo.title.toLowerCase().includes(q) ||
-          c.customerInfo.label.toLowerCase().includes(q) ||
-          (c.company ?? '').toLowerCase().includes(q) ||
-          (c.phone ?? '').toLowerCase().includes(q),
-      )
-      .slice(0, 8);
+      .map((c) => ({
+        item: c,
+        score: bestScore(
+          [c.customerInfo.title, c.customerInfo.label, c.company, c.phone],
+          query,
+        ),
+      }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 8)
+      .map((x) => x.item);
   }, [customers, query]);
 
   const filteredOrders = useMemo(() => {
-    if (!query.trim()) return orders.slice(0, 5);
-    const q = query.toLowerCase();
+    if (!query.trim()) return orders.slice(0, 4);
     return orders
-      .filter(
-        (o) =>
-          o.order.toLowerCase().includes(q) ||
-          o.customer.toLowerCase().includes(q) ||
-          o.category.toLowerCase().includes(q),
-      )
-      .slice(0, 8);
+      .map((o) => ({
+        item: o,
+        score: bestScore([o.order, o.customer, o.category], query),
+      }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 8)
+      .map((x) => x.item);
   }, [orders, query]);
 
-  const handleSelect = (type: 'product' | 'customer' | 'order', id: string) => {
+  const filteredCategories = useMemo(() => {
+    if (!query.trim()) return categories.slice(0, 4);
+    return categories
+      .map((c) => ({
+        item: c,
+        score: bestScore([c.productInfo.title, c.productInfo.label, c.description], query),
+      }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 6)
+      .map((x) => x.item);
+  }, [categories, query]);
+
+  const filteredWarehouses = useMemo(() => {
+    if (!query.trim()) return warehouses.slice(0, 4);
+    return warehouses
+      .map((w) => ({
+        item: w,
+        score: bestScore([w.name, w.code, w.city, w.country], query),
+      }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 6)
+      .map((x) => x.item);
+  }, [warehouses, query]);
+
+  const handleSelect = (type: SearchType, id?: string, recentQuery?: string) => {
+    if (type === 'recent' && recentQuery) {
+      setQuery(recentQuery);
+      return;
+    }
+
+    if (query.trim()) addRecent(query);
+
     setOpen(false);
     setQuery('');
-    if (type === 'product') {
+
+    if (type === 'product' && id) {
       navigate(`/store-inventory/product-details?id=${id}`);
-    } else if (type === 'customer') {
+    } else if (type === 'customer' && id) {
       navigate(`/store-inventory/customer-list-details?id=${id}`);
-    } else {
+    } else if (type === 'order' && id) {
       navigate(`/store-inventory/order-details?id=${id}`);
+    } else if (type === 'category') {
+      navigate('/store-inventory/category-list');
+    } else if (type === 'warehouse') {
+      navigate('/store-inventory/warehouses');
     }
   };
 
@@ -123,18 +243,42 @@ export function SearchShop() {
     </div>
   );
 
+  const hasResults =
+    filteredProducts.length > 0 ||
+    filteredCustomers.length > 0 ||
+    filteredOrders.length > 0 ||
+    filteredCategories.length > 0 ||
+    filteredWarehouses.length > 0;
+
   return (
     <>
       {trigger}
 
       <CommandDialog open={open} onOpenChange={setOpen}>
         <CommandInput
-          placeholder={t('Search products, customers, orders...')}
+          placeholder={t('Search products, customers, orders, categories, warehouses...')}
           value={query}
           onValueChange={setQuery}
         />
         <CommandList>
-          <CommandEmpty>{t('No results found.')}</CommandEmpty>
+          {!query.trim() && recents.length > 0 && (
+            <CommandGroup heading={t('Recent searches')}>
+              {recents.map((r) => (
+                <CommandItem
+                  key={r.query}
+                  value={`recent-${r.query}`}
+                  onSelect={() => handleSelect('recent', undefined, r.query)}
+                >
+                  <Clock className="mr-2 size-4 text-muted-foreground" />
+                  <span>{r.query}</span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          )}
+
+          {query.trim() && !hasResults && (
+            <CommandEmpty>{t('No results found.')}</CommandEmpty>
+          )}
 
           {filteredProducts.length > 0 && (
             <CommandGroup heading={t('Products')}>
@@ -190,6 +334,47 @@ export function SearchShop() {
                     <span>{order.order}</span>
                     <span className="text-xs text-muted-foreground">
                       {order.customer} · {order.total}
+                    </span>
+                  </div>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          )}
+
+          {filteredCategories.length > 0 && (
+            <CommandGroup heading={t('Categories')}>
+              {filteredCategories.map((category) => (
+                <CommandItem
+                  key={category.id}
+                  value={`category-${category.id}-${category.productInfo.title}`}
+                  onSelect={() => handleSelect('category', category.id)}
+                >
+                  <Tag className="mr-2 size-4" />
+                  <div className="flex flex-col">
+                    <span>{category.productInfo.title}</span>
+                    <span className="text-xs text-muted-foreground">
+                      {category.productInfo.label} · {category.productsQty} products
+                    </span>
+                  </div>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          )}
+
+          {filteredWarehouses.length > 0 && (
+            <CommandGroup heading={t('Warehouses')}>
+              {filteredWarehouses.map((warehouse) => (
+                <CommandItem
+                  key={warehouse.id}
+                  value={`warehouse-${warehouse.id}-${warehouse.name}`}
+                  onSelect={() => handleSelect('warehouse', warehouse.id)}
+                >
+                  <Building2 className="mr-2 size-4" />
+                  <div className="flex flex-col">
+                    <span>{warehouse.name}</span>
+                    <span className="text-xs text-muted-foreground">
+                      {warehouse.code}
+                      {warehouse.city ? ` · ${warehouse.city}` : ''}
                     </span>
                   </div>
                 </CommandItem>
